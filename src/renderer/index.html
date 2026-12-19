@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob: sac:; connect-src 'self' data: blob: sac:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:">
+  <title>Simple Animation Combiner</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header id="toolbar">
+    <div class="tgroup source-a">
+      <span class="badge a">A</span>
+      <button id="btnImportA" title="Import the primary (base) animation">Import Primary…</button>
+      <select id="clipA" title="Animation clip used from file A"></select>
+    </div>
+    <div class="tgroup source-b">
+      <span class="badge b">B</span>
+      <button id="btnImportB" title="Import the secondary animation used for splices">Import Secondary…</button>
+      <select id="clipB" title="Animation clip used from file B"></select>
+    </div>
+    <button id="btnSwap" title="Swap A and B">⇄ Swap</button>
+    <div class="tgroup">
+      <label>FPS <input id="fps" type="number" min="1" max="240" step="1"></label>
+      <label title="Skeleton used for the preview and the exported FBX">Skeleton
+        <select id="outputSkel"><option value="A">A</option><option value="B">B</option></select>
+      </label>
+      <button id="btnMapping" title="Edit how bones of A and B correspond">Bone Mapping…</button>
+    </div>
+    <div class="spacer"></div>
+    <button id="btnHelp" title="Quick guide (F1)">?</button>
+    <button id="btnExport" class="primary" title="Export the result as FBX (Ctrl+E)">Export FBX…</button>
+  </header>
+
+  <main>
+    <aside id="left" class="panel">
+      <div class="panel-title">Skeleton <span id="skelInfo" class="muted"></span></div>
+      <input id="boneFilter" type="search" placeholder="Filter bones…">
+      <div id="boneTree" class="scroll"></div>
+      <div id="boneActions"></div>
+    </aside>
+
+    <section id="center">
+      <div id="viewport">
+        <div id="viewHud">
+          <label><input type="checkbox" id="showMesh" checked> Mesh</label>
+          <label><input type="checkbox" id="showSkel" checked> Skeleton</label>
+          <label><input type="checkbox" id="showGhost" checked> Show other animation</label>
+          <span class="sep"></span>
+          <span class="muted">Gizmo:</span>
+          <button class="gizmo-mode active" data-mode="rotate" title="Rotate (R)">Rotate</button>
+          <button class="gizmo-mode" data-mode="translate" title="Move (T)">Move</button>
+          <button class="gizmo-mode" data-mode="scale" title="Scale (S)">Scale</button>
+          <button id="btnFrame" title="Frame model (F)">Frame</button>
+        </div>
+        <div id="emptyHint">
+          <h2>Simple Animation Combiner</h2>
+          <p>Import an animation (<b>FBX, GLB/glTF, BVH, DAE</b>) to begin.</p>
+          <p>Drop a file on the <b>left half</b> of this view for <b>A</b> (primary) or the <b>right half</b> for <b>B</b> (secondary).</p>
+        </div>
+        <div id="dropZones"><div data-target="A">Drop as A (primary)</div><div data-target="B">Drop as B (secondary)</div></div>
+        <div id="ghostLabel"></div>
+      </div>
+      <div id="transport">
+        <button id="btnFirst" title="First frame (Home)">⏮</button>
+        <button id="btnPrev" title="Previous frame (←)">◀</button>
+        <button id="btnPlay" title="Play / pause (Space)" class="play">▶</button>
+        <button id="btnNext" title="Next frame (→)">▶|</button>
+        <button id="btnLast" title="Last frame (End)">⏭</button>
+        <label>Frame <input id="frameInput" type="number" min="0" step="1"></label>
+        <span id="frameTotal" class="muted"></span>
+        <label><input type="checkbox" id="loopPlay" checked> Loop</label>
+        <label>Speed <select id="playSpeed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select></label>
+        <div class="spacer"></div>
+        <button id="btnAddOverride" title="Add a bone override layer starting at the current frame">+ Bone Override</button>
+        <button id="btnAddSplice" title="Add a layer that replaces part of A with B">+ Splice from B</button>
+      </div>
+      <div id="timelineWrap"><canvas id="timeline"></canvas></div>
+    </section>
+
+    <aside id="right" class="panel">
+      <div class="panel-title">Layers <span class="muted">(applied top to bottom)</span></div>
+      <div id="layerList"></div>
+      <div id="layerProps" class="scroll"></div>
+    </aside>
+  </main>
+  <footer id="status">Ready.</footer>
+
+  <div id="modal" class="hidden">
+    <div class="modal-box">
+      <div class="modal-title"></div>
+      <div class="modal-body"></div>
+      <div class="modal-actions"></div>
+    </div>
+  </div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>

@@ -1,0 +1,51 @@
+{
+  "name": "simple-animation-combiner",
+  "productName": "Simple Animation Combiner",
+  "version": "1.0.0",
+  "description": "Preview, edit, splice and combine 3D skeletal animations, then export to FBX.",
+  "main": "src/main/main.cjs",
+  "type": "module",
+  "author": "SimpleAnimationCombiner",
+  "license": "MIT",
+  "scripts": {
+    "build:renderer": "node scripts/build-renderer.mjs --minify",
+    "start": "node scripts/build-renderer.mjs && electron .",
+    "test": "node test/run-tests.mjs",
+    "test:e2e": "node scripts/build-renderer.mjs && node test/e2e-electron.mjs",
+    "dist:win": "npm run build:renderer && electron-builder --win --x64",
+    "dist:win-portable": "npm run build:renderer && electron-builder --win portable --x64"
+  },
+  "build": {
+    "appId": "com.simpleanimationcombiner.app",
+    "productName": "Simple Animation Combiner",
+    "files": [
+      "src/main/**",
+      "dist/**",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "target": [
+        "portable",
+        "nsis"
+      ],
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "SimpleAnimationCombiner-${version}-portable.exe"
+    },
+    "nsis": {
+      "artifactName": "SimpleAnimationCombiner-${version}-setup.exe",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "three": "^0.187.0"
+  }
+}

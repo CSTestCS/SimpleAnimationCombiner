@@ -1,0 +1,6 @@
+node_modules/
+dist/
+release/
+test/out/
+test/tmp/
+*.log
