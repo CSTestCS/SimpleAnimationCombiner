@@ -11,7 +11,7 @@ import fs from 'fs';
 import path from 'path';
 import assert from 'assert/strict';
 import * as THREE from 'three';
-import { importSource, importMmdSource, addMmdMotion } from '../src/core/importer.js';
+import { importSource, importMmdSource, importVmdSource, addMmdMotion } from '../src/core/importer.js';
 import { Project, makeOverrideLayer, makeSpliceLayer, layerWeight, spliceSourceFrame } from '../src/core/engine.js';
 import { STRIDE, computeWorldMatrices } from '../src/core/skeleton.js';
 import { exportSkeletonFbx, readFbxUnitScale } from '../src/core/exporter.js';
@@ -92,6 +92,60 @@ await test('held (unchanging) keys are baked, not reset to rest pose', async () 
     const q = quatAt(bk.data.subarray(f * src.skeleton.count * STRIDE), head);
     assert.ok(Math.abs(THREE.MathUtils.radToDeg(q.angleTo(new THREE.Quaternion())) - 45) < 0.1, `frame ${f} keeps the held 45° pose`);
   }
+});
+
+/** Minimal VMD writer for tests. keys: [{ bone: Shift-JIS bytes, frame, pos:[x,y,z], rot:[x,y,z,w] }] */
+function makeVmd(keys) {
+  const buf = Buffer.alloc(30 + 20 + 4 + keys.length * 111 + 16);
+  buf.write('Vocaloid Motion Data 0002', 0, 'latin1');
+  let o = 50;
+  buf.writeUInt32LE(keys.length, o); o += 4;
+  for (const k of keys) {
+    Buffer.from(k.bone).copy(buf, o); o += 15;
+    buf.writeUInt32LE(k.frame, o); o += 4;
+    for (const v of k.pos) { buf.writeFloatLE(v, o); o += 4; }
+    for (const v of k.rot) { buf.writeFloatLE(v, o); o += 4; }
+    for (let i = 0; i < 64; i++) buf[o + i] = i % 16 < 8 ? 20 : 107; // linear-ish Bézier handles
+    o += 64;
+  }
+  return buf; // morph / camera / light / shadow counts are the trailing zeros
+}
+const SJIS = {
+  leftArm: [0x8d, 0xb6, 0x98, 0x72], // 左腕
+  center: [0x83, 0x5a, 0x83, 0x93, 0x83, 0x5e, 0x81, 0x5b], // センター
+  leftLegIK: [0x8d, 0xb6, 0x91, 0xab, 0x82, 0x68, 0x82, 0x6a], // 左足ＩＫ
+  bogus: [0x41, 0x42, 0x43], // "ABC" (not a standard bone)
+};
+
+await test('VMD without a model plays on the built-in standard MMD rig (with leg IK)', async () => {
+  const s45 = Math.sin(Math.PI / 8), c45 = Math.cos(Math.PI / 8);
+  const vmd = makeVmd([
+    { bone: SJIS.leftArm, frame: 0, pos: [0, 0, 0], rot: [0, 0, s45, c45] },
+    { bone: SJIS.leftArm, frame: 10, pos: [0, 0, 0], rot: [0, 0, s45, c45] },
+    { bone: SJIS.center, frame: 0, pos: [0, 0, 0], rot: [0, 0, 0, 1] },
+    { bone: SJIS.leftLegIK, frame: 0, pos: [0, 0, 0], rot: [0, 0, 0, 1] },
+    { bone: SJIS.leftLegIK, frame: 10, pos: [0, 3, 0.5], rot: [0, 0, 0, 1] },
+    { bone: SJIS.bogus, frame: 0, pos: [0, 0, 0], rot: [0, 0, 0, 1] },
+  ]);
+  const { source, ignoredBones } = importVmdSource('A', [{ name: 'test.vmd', buffer: toBuf(vmd) }]);
+  assert.ok(source.standardRig && source.isMMD);
+  assert.deepEqual(ignoredBones, ['ABC']);
+  assert.equal(source.frameCount(30), 11);
+  const sk = source.skeleton;
+  const bk = source.baked(30);
+  const pose = bk.data.subarray(10 * sk.count * STRIDE);
+  const armAngle = THREE.MathUtils.radToDeg(quatAt(pose, sk.nameToIndex.get('左腕')).angleTo(new THREE.Quaternion()));
+  assert.ok(Math.abs(armAngle - 45) < 0.5, `arm rotated 45° (${armAngle})`);
+  const w = worldPositions(sk, pose);
+  const ankle = w[sk.nameToIndex.get('左足首')], ik = w[sk.nameToIndex.get('左足ＩＫ')];
+  assert.ok(ik.y > 4, 'IK target raised');
+  assert.ok(ankle.distanceTo(ik) < 0.1, `ankle follows the raised IK target (gap ${ankle.distanceTo(ik).toFixed(3)})`);
+  const knee = w[sk.nameToIndex.get('左ひざ')], hip = w[sk.nameToIndex.get('左足')];
+  assert.ok(knee.z > (hip.z + ankle.z) / 2, 'knee bends forward');
+  // Exports like any other skeleton.
+  const bytes = exportSkeletonFbx({ skeleton: sk, frames: [0, 5, 10].map((f) => bk.data.slice(f * sk.count * STRIDE, (f + 1) * sk.count * STRIDE)), fps: 30, unitScaleFactor: source.unitScale });
+  const re = await importSource('B', toBuf(Buffer.from(bytes)), 'rt.fbx', '');
+  assert.equal(re.skeleton.count, sk.count);
 });
 
 const project = new Project();

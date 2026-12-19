@@ -2,7 +2,7 @@
 
 import * as THREE from 'three';
 import {
-  importSource, importMmdSource, addMmdMotion, isMmdModel, isMmdMotion, SUPPORTED_EXTENSIONS,
+  importSource, importMmdSource, importVmdSource, addMmdMotion, isMmdModel, isMmdMotion, SUPPORTED_EXTENSIONS,
 } from '../core/importer.js';
 import {
   Project, makeOverrideLayer, makeOverrideBone, makeSpliceLayer, layerWeight, spliceSourceFrame,
@@ -256,18 +256,28 @@ async function importFiles(id, files) {
   }
   if (id === 'B' && !P.sources.A) id = 'A';
   if (P.sources[id] && P.sources[id].isMMD) return addMotions(id, motions);
-  const picked = api.openFiles ? await api.openFiles(`Choose the PMX/PMD model to play ${motions[0].name} on`, ['pmx', 'pmd'], false) : [];
-  if (!picked.length) {
-    status('A VMD file is only a motion; it needs a PMX/PMD model. Import the model and the VMD together.', true);
-    return;
-  }
-  return importMmd(id, picked[0], motions);
+  return importVmdOnly(id, motions);
+}
+
+/** VMD motion(s) without a model: play them on the built-in standard MMD rig. */
+function importVmdOnly(id, motions) {
+  if (id === 'B' && !P.sources.A) id = 'A';
+  status(`Loading ${motions.map((m) => m.name).join(', ')}…`);
+  try {
+    const { source, warnings, ignoredBones } = importVmdSource(id,
+      motions.map((m) => ({ name: m.name, buffer: toArrayBuffer(m.data), path: m.path || '' })));
+    installSource(id, source, `${source.fileName} (standard MMD rig)`, warnings);
+    const ignored = ignoredBones.length
+      ? ` ${ignoredBones.length} model-specific bone(s) in the motion were ignored (e.g. ${ignoredBones.slice(0, 4).join(', ')}).`
+      : '';
+    status(`Loaded ${source.fileName} as ${id} on the built-in standard MMD rig: ${source.clips.length} clip(s), ${source.frameCount(P.fps)} frames.${ignored}${warnings.length ? ` Skipped: ${warnings.join(' ')}` : ''} For the exact original look, import the PMX/PMD model together with the VMD.`, warnings.length > 0);
+  } catch (e) { importFailed(motions[0].name, e); }
 }
 
 async function importDialog(id) {
   const title = id === 'A' ? 'Import primary animation (A)' : 'Import secondary animation (B)';
   if (api.openFiles) {
-    const files = await api.openFiles(`${title} — for MMD select the PMX/PMD model and its VMD motion(s) together`, null, true);
+    const files = await api.openFiles(`${title} — MMD: a VMD alone, or a PMX/PMD model plus its VMD(s)`, null, true);
     if (files.length) await importFiles(id, files);
   } else {
     const file = await api.openModel(title);
@@ -1136,7 +1146,7 @@ async function doExport(opts) {
 function openHelp() {
   openModal('Quick Guide', h('div', { class: 'guide', style: 'max-width:640px' },
     h('h4', {}, '1. Import'),
-    h('p', {}, 'Import the primary animation (A) — this is the base of your result. Optionally import a secondary animation (B) to splice from. Supported: FBX, GLB/glTF, BVH, Collada (DAE) and MikuMikuDance — select a PMX/PMD model together with its VMD motion(s); each VMD becomes a clip, and importing more VMDs later adds clips to the same model. You can also drag files onto the viewport (left half = A, right half = B).'),
+    h('p', {}, 'Import the primary animation (A) — this is the base of your result. Optionally import a secondary animation (B) to splice from. Supported: FBX, GLB/glTF, BVH, Collada (DAE) and MikuMikuDance. A VMD motion can be imported on its own (it plays on a built-in standard MMD rig), or together with its PMX/PMD model for the exact original character. Each VMD becomes a clip, and importing more VMDs later adds clips to the same rig/model. You can also drag files onto the viewport (left half = A, right half = B).'),
     h('h4', {}, '2. Bone overrides'),
     h('p', {}, 'Click “+ Bone Override”. Set its Start/End frames (e.g. 20 → 90), optional blend in/out frames, then select a bone (click a joint) and drag the gizmo, or type rotation/position/scale values. Additive mode adds an offset to the animation; Absolute mode replaces the bone\'s pose.'),
     h('h4', {}, '3. Splicing B into A'),
@@ -1154,12 +1164,17 @@ function openHelp() {
 function sourceEntry(src) {
   const e = { path: src.path, clipIndex: src.clipIndex };
   if (src.isMMD) e.motions = src.motionPaths; // VMD files, one per clip
+  if (src.standardRig) e.standardRig = true; // VMDs on the built-in rig (no model file)
   return e;
 }
 
 /** Re-load a source saved in a project (MMD models are re-loaded with their VMD motions). */
 async function loadProjectSource(id, entry) {
-  if (entry.motions && entry.motions.length) {
+  if (entry.standardRig) {
+    const motions = [];
+    for (const p of (entry.motions || []).filter(Boolean)) motions.push(await api.readModel(p));
+    importVmdOnly(id, motions);
+  } else if (entry.motions && entry.motions.length) {
     const motions = [];
     for (const p of entry.motions.filter(Boolean)) motions.push(await api.readModel(p));
     await importMmd(id, await api.readModel(entry.path), motions);
@@ -1172,7 +1187,8 @@ async function loadProjectSource(id, entry) {
 
 async function saveProject() {
   if (!P.sources.A) return status('Nothing to save yet.');
-  if (!P.sources.A.path || (P.sources.B && !P.sources.B.path)) {
+  const hasPaths = (src) => (src.standardRig ? src.motionPaths.every(Boolean) : !!src.path);
+  if (!hasPaths(P.sources.A) || (P.sources.B && !hasPaths(P.sources.B))) {
     status('Projects store file paths; files dropped from outside the file system cannot be saved in a project.', true);
   }
   const data = {

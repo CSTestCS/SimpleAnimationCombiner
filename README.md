@@ -2,7 +2,7 @@
 
 A Windows desktop app for previewing, editing and combining 3D skeletal animations, then exporting the result as **FBX**.
 
-- **Import** FBX, GLB/glTF, BVH, Collada (DAE) and **MikuMikuDance** files (PMX/PMD models with VMD motions), and preview them in 3D with mesh and skeleton.
+- **Import** FBX, GLB/glTF, BVH, Collada (DAE) and **MikuMikuDance** files (a VMD motion alone, or with its PMX/PMD model), and preview them in 3D with mesh and skeleton.
 - **Bone overrides.** Change any bone's rotation, position or scale over a frame range (for example frames 20 → 90). Overrides can blend in and out, and work in *additive* mode (an offset on top of the animation) or *absolute* mode (replaces the bone's pose). You can pose bones directly with a viewport gizmo or type exact values.
 - **Splicing.** Import a second animation (B) and use it to replace part of the primary animation (A). For each splice you set:
   - the output frame range it replaces,
@@ -46,7 +46,7 @@ npm run dist:win-portable
 ## How to use
 
 1. **Import Primary… (A).** This is the base animation. Choose its clip in the dropdown if the file has several.
-   For **MMD**, select the PMX/PMD model **and** its VMD motion(s) together in the file dialog (or drop them together). If you pick only one of them, the app asks for the other. Each VMD becomes a clip, and importing more VMD files later adds them as clips to the same model.
+   For **MMD**, you can import a **VMD motion on its own**. It plays on a built-in standard MMD rig: the standard body, arm, finger and leg bones, typical proportions, and leg IK. Bones specific to one model, such as hair, skirt or accessories, are ignored, and the status bar says how many. For the exact original character, select the PMX/PMD model **and** its VMD motion(s) together. Each VMD becomes a clip, and importing more VMD files later adds them as clips to the same rig or model.
 2. *(Optional)* **Import Secondary… (B).** This is the animation you'll splice in. It appears next to A for reference.
 3. **+ Bone Override.** Set Start/End and blend frames. Select a bone by clicking a joint in the viewport or a name in the Skeleton list. Then drag the gizmo (<kbd>R</kbd> rotate, <kbd>T</kbd> move, <kbd>S</kbd> scale), or type values in the bone's card.
 4. **+ Splice from B.** Set the output range, B's start/end, the timing, blending, root motion, and the affected bones.

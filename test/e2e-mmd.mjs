@@ -69,6 +69,19 @@ await page.evaluate(() => window.__app.setFrame(200));
 await page.waitForTimeout(400);
 await page.screenshot({ path: path.join(out, 'mmd3_on_B.png') });
 
+// 5) VMD alone as B: plays on the built-in standard MMD rig, no model prompt.
+await page.selectOption('#outputSkel', 'A');
+await setDialogs([[motion]], path.join(out, 'vmd_only_B.fbx'));
+await page.click('#btnImportB');
+await page.waitForFunction(() => window.__app.P.sources.B && window.__app.P.sources.B.standardRig, null, { timeout: 60000 });
+result.vmdOnly = await statusText();
+await page.selectOption('#outputSkel', 'B');
+await page.evaluate(() => window.__app.setFrame(600));
+await page.waitForTimeout(400);
+await page.screenshot({ path: path.join(out, 'mmd4_vmd_only.png') });
+await page.evaluate(() => window.__app.doExport({ skel: 'B', start: 0, end: 300, take: 'Take 001', unit: 8, tscale: 1, mixamo: true }));
+result.exportVmdOnly = await statusText();
+
 result.errors = errors;
 console.log(JSON.stringify(result, null, 2));
 await app.close();

@@ -9,8 +9,9 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { collectBoneObjects, Skeleton } from './skeleton.js';
 import { Source } from './engine.js';
 import { readFbxUnitScale } from './exporter.js';
+import { createStandardMmdRig } from './mmdStandardRig.js';
 import {
-  loadMmdModel, vmdToClip, makeMmdSolver, MMD_MODEL_EXTENSIONS, MMD_MOTION_EXTENSIONS, MMD_UNIT_SCALE, MMD_FPS,
+  loadMmdModel, vmdToClip, makeMmdSolver, newMmdLoader, MMD_MODEL_EXTENSIONS, MMD_MOTION_EXTENSIONS, MMD_UNIT_SCALE, MMD_FPS,
 } from './mmd.js';
 
 export const SUPPORTED_EXTENSIONS = ['fbx', 'glb', 'gltf', 'bvh', 'dae', ...MMD_MODEL_EXTENSIONS, ...MMD_MOTION_EXTENSIONS];
@@ -129,6 +130,41 @@ export function importMmdSource(id, buffer, fileName, resourcePath, motions = []
   source.nativeFps = MMD_FPS;
   source.unitScale = MMD_UNIT_SCALE;
   return { source, warnings };
+}
+
+/**
+ * Load VMD motions on their own, on the built-in standard MMD rig.
+ * @param {{name:string, buffer:ArrayBuffer, path?:string}[]} motions
+ * @returns {{source: Source, warnings: string[], ignoredBones: string[]}}
+ */
+export function importVmdSource(id, motions) {
+  if (!motions.length) throw new Error('No VMD motion given.');
+  const { rig, iks, grants } = createStandardMmdRig();
+  const loader = newMmdLoader(makeManager());
+  const warnings = [];
+  const clips = [];
+  const motionPaths = [];
+  const ignored = new Set();
+  for (const m of motions) {
+    try {
+      const clip = vmdToClip(loader, rig, m.buffer, m.name.replace(/\.vmd$/i, ''));
+      clip.mmdUnmatched.forEach((n) => ignored.add(n));
+      clips.push(clip); motionPaths.push(m.path || '');
+    } catch (e) { warnings.push(e.message); }
+  }
+  if (!clips.length) throw new Error(warnings.join(' ') || 'No usable motion.');
+  const skeleton = new Skeleton(rig, collectBoneObjects(rig, clips)); // depth-first order
+  const fileName = motions.length === 1 ? motions[0].name : `${motions[0].name} (+${motions.length - 1})`;
+  const source = new Source({ id, fileName, root: rig, clips, skeleton, meshCount: 0 });
+  source.isMMD = true;
+  source.standardRig = true;
+  source.mmdLoader = loader;
+  source.motionPaths = motionPaths;
+  source.postSample = makeMmdSolver(rig, iks, grants);
+  source.nativeFps = MMD_FPS;
+  source.unitScale = MMD_UNIT_SCALE;
+  source.path = '';
+  return { source, warnings, ignoredBones: [...ignored] };
 }
 
 /** Add a VMD motion to an already-loaded MMD source as a new clip (and select it). */

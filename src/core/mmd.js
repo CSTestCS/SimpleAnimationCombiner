@@ -34,7 +34,10 @@ export function parseVmd(buffer) {
   return new MMDLoader()._getParser().parseVmd(buffer, true);
 }
 
-/** Build an AnimationClip for `mesh` from a VMD buffer. */
+/**
+ * Build an AnimationClip for `mesh` from a VMD buffer.
+ * `clip.mmdUnmatched` lists VMD bone names that the mesh doesn't have.
+ */
 export function vmdToClip(loader, mesh, buffer, name) {
   const vmd = parseVmd(buffer);
   if (!vmd.metadata.motionCount && !vmd.metadata.morphCount) {
@@ -45,11 +48,16 @@ export function vmdToClip(loader, mesh, buffer, name) {
   if (!boneTracks.length) {
     throw new Error(`"${name}" doesn't animate any bone of this model (no bone names match).`);
   }
+  const have = new Set(mesh.skeleton.bones.map((b) => b.name));
+  clip.mmdUnmatched = [...new Set(vmd.motions.map((m) => m.boneName))].filter((n) => !have.has(n));
   clip.name = name;
   // A clip with a single key per bone (a pose) still gets one frame.
   if (!(clip.duration > 0)) clip.duration = 1 / MMD_FPS;
   return clip;
 }
+
+/** A loader instance for converting VMDs (no model file needed). */
+export function newMmdLoader(manager) { return new MMDLoader(manager); }
 
 const _q = new THREE.Quaternion();
 
@@ -72,12 +80,13 @@ class GrantSolver {
  * Returns a function that applies MMD's IK and grant bones to the mesh's
  * current pose. Call it after the mixer has set the keyed bones.
  */
-export function makeMmdSolver(mesh) {
+export function makeMmdSolver(mesh, iks = null, grants = null) {
   const mmd = (mesh.geometry && mesh.geometry.userData.MMD) || {};
-  const iks = mmd.iks || [];
+  iks = iks || mmd.iks || [];
+  grants = grants || mmd.grants || [];
   for (const ik of iks) for (const link of ik.links) link.enabled = true;
   const ikSolver = iks.length ? new CCDIKSolver(mesh, iks) : null;
-  const grantSolver = new GrantSolver(mesh, mmd.grants || []);
+  const grantSolver = new GrantSolver(mesh, grants);
   return () => {
     if (ikSolver) { mesh.updateMatrixWorld(true); ikSolver.update(); }
     grantSolver.update();
