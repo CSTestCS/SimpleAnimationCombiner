@@ -2,11 +2,14 @@
 
 import * as THREE from 'three';
 import { STRIDE, computeWorldMatrices } from './skeleton.js';
+import { mmdBoneToEnglish } from './mmdNames.js';
 
 const PREFIXES = /^(mixamorig\d*|mixamo|bip0*1|biped|bip|def|bn|jnt|bone|cc_base|rig|armature|skeleton|root_?bone)(?=[^a-z]|$)[\s_\-.:]*/;
 
 /** Normalise a bone name for fuzzy matching across rigs. */
 export function normalizeBoneName(name) {
+  const mmd = mmdBoneToEnglish(name);
+  if (mmd) return mmd;
   let s = String(name).toLowerCase();
   s = s.replace(/^.*[:|]/, '');
   s = s.replace(/^mixamorig\d*/, '');
@@ -73,6 +76,43 @@ export function restSimilarity(tgt, src, map) {
   return n ? sum / n : 180;
 }
 
+/**
+ * Per target bone, the world rotation that turns its rest direction (towards
+ * its nearest mapped descendants) onto the source bone's rest direction. This
+ * lets a T-pose rig follow an A-pose rig (or vice versa) without a constant
+ * offset. Returns the rotations and their mean angle in degrees.
+ */
+export function restAlignment(tgt, src, map) {
+  const align = tgt.bones.map(() => new THREE.Quaternion());
+  let sum = 0, n = 0;
+  const isDescendant = (skel, i, ancestor) => { for (let p = skel.bones[i].parent; p >= 0; p = skel.bones[p].parent) if (p === ancestor) return true; return false; };
+  for (let t = 0; t < tgt.count; t++) {
+    const s = map[t];
+    if (s < 0) continue;
+    // Nearest mapped descendants (skipping unmapped helper/twist bones).
+    const found = [];
+    const stack = [...tgt.bones[t].children];
+    while (stack.length) {
+      const c = stack.pop();
+      if (map[c] >= 0) { if (isDescendant(src, map[c], s)) found.push(c); } else stack.push(...tgt.bones[c].children);
+    }
+    if (!found.length) continue;
+    const pt = new THREE.Vector3(), ps = new THREE.Vector3();
+    for (const c of found) { pt.add(tgt.restWorldPos[c]); ps.add(src.restWorldPos[map[c]]); }
+    pt.divideScalar(found.length).sub(tgt.restWorldPos[t]);
+    ps.divideScalar(found.length).sub(src.restWorldPos[s]);
+    if (pt.lengthSq() < 1e-12 || ps.lengthSq() < 1e-12) continue;
+    align[t].setFromUnitVectors(pt.normalize(), ps.normalize());
+    sum += THREE.MathUtils.radToDeg(2 * Math.acos(Math.min(1, Math.abs(align[t].w)))); n++;
+  }
+  return { align, meanAngle: n ? sum / n : 0 };
+}
+
+/** Can local rotations be copied directly (same bone axes and same rest pose)? */
+export function directCompatible(tgt, src, map) {
+  return restSimilarity(tgt, src, map) < 10 && restAlignment(tgt, src, map).meanAngle < 10;
+}
+
 const _qa = new THREE.Quaternion();
 const _qb = new THREE.Quaternion();
 const _v = new THREE.Vector3();
@@ -86,9 +126,10 @@ const _mi = new THREE.Matrix4();
  * Modes:
  *  - 'direct': copy local rotations bone-for-bone (identical / same-convention rigs).
  *  - 'world':  transfer each bone's world-space rotation change relative to its
- *              rest pose (works across rigs whose bone axes differ).
+ *              rest pose (works across rigs whose bone axes differ). Rest poses
+ *              are aligned first, so e.g. A-pose and T-pose rigs match up.
  * Root ("hips") translation is always transferred as a world-space offset from
- * the rest position, scaled by the ratio of skeleton heights.
+ * the rest position, scaled by the ratio of hip heights.
  */
 export class Retargeter {
   constructor(tgt, src, map, mode = 'world') {
@@ -102,12 +143,22 @@ export class Retargeter {
       for (let p = tgt.bones[t].parent; p >= 0; p = tgt.bones[p].parent) if (map[p] >= 0) { ok = false; break; }
       this.transBone[t] = ok ? 1 : 0;
     }
-    // Pre-computed (inverse rest world of source) * (rest world of target).
+    // Scale root motion by hip height (leg length) rather than overall height,
+    // so feet stay on the ground when proportions differ.
+    for (let t = 0; t < tgt.count; t++) {
+      if (!this.transBone[t]) continue;
+      const hs = src.restWorldPos[map[t]].y - src.minY;
+      const ht = tgt.restWorldPos[t].y - tgt.minY;
+      if (hs > 1e-6 * src.height && ht > 1e-6 * tgt.height) { this.ratio = ht / hs; break; }
+    }
+    // Pre-computed inverse(source rest world) * align * (target rest world):
+    // target world = source world * restDelta.
+    const { align } = restAlignment(tgt, src, map);
     this.restDelta = [];
     for (let t = 0; t < tgt.count; t++) {
       const s = map[t];
       if (s < 0) { this.restDelta.push(null); continue; }
-      this.restDelta.push(src.restWorldQuat[s].clone().invert().multiply(tgt.restWorldQuat[t]));
+      this.restDelta.push(src.restWorldQuat[s].clone().invert().multiply(align[t]).multiply(tgt.restWorldQuat[t]));
     }
     this.parentQuat = tgt.bones.map((b) => b.parentMatrix ? new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().extractRotation(b.parentMatrix)) : null);
     this.srcWorld = src.bones.map(() => new THREE.Matrix4());

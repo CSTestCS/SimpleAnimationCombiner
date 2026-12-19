@@ -2,7 +2,7 @@
 
 A Windows desktop app for previewing, editing and combining 3D skeletal animations, then exporting the result as **FBX**.
 
-- **Import** FBX, GLB/glTF, BVH or Collada (DAE) files, and preview them in 3D with mesh and skeleton.
+- **Import** FBX, GLB/glTF, BVH, Collada (DAE) and **MikuMikuDance** files (PMX/PMD models with VMD motions), and preview them in 3D with mesh and skeleton.
 - **Bone overrides.** Change any bone's rotation, position or scale over a frame range (for example frames 20 → 90). Overrides can blend in and out, and work in *additive* mode (an offset on top of the animation) or *absolute* mode (replaces the bone's pose). You can pose bones directly with a viewport gizmo or type exact values.
 - **Splicing.** Import a second animation (B) and use it to replace part of the primary animation (A). For each splice you set:
   - the output frame range it replaces,
@@ -11,7 +11,7 @@ A Windows desktop app for previewing, editing and combining 3D skeletal animatio
   - blend in/out frames and overall weight,
   - which bones are affected (presets such as upper body, lower body, arms, legs and head, or individual bones),
   - root motion: keep A's, continue B's movement from where A is, or use B's absolute position.
-- **Retargeting.** Bones of A and B are matched by name (prefixes like `mixamorig:` are ignored). You can edit the matching in *Bone Mapping…*. Rigs whose rest poses differ are retargeted in world space.
+- **Retargeting.** Bones of A and B are matched by name: prefixes like `mixamorig:` are ignored, and standard Japanese MMD bone names (左腕, 右ひざ, 上半身, …) match their English equivalents. You can edit the matching in *Bone Mapping…*. Rigs with different bone axes or rest poses (for example an A-pose MMD model and a T-pose Mixamo rig) are retargeted in world space with their rest poses aligned.
 - **Export to FBX** on **either skeleton**, A or B. The file is binary FBX 7.4 with the skeleton and a baked animation that has a key on every frame. Blender, Maya, 3ds Max, MotionBuilder, Unity and Unreal can import it.
 - Undo and redo, project save and open (`.sacproj`), drag and drop, and keyboard shortcuts.
 
@@ -46,6 +46,7 @@ npm run dist:win-portable
 ## How to use
 
 1. **Import Primary… (A).** This is the base animation. Choose its clip in the dropdown if the file has several.
+   For **MMD**, select the PMX/PMD model **and** its VMD motion(s) together in the file dialog (or drop them together). If you pick only one of them, the app asks for the other. Each VMD becomes a clip, and importing more VMD files later adds them as clips to the same model.
 2. *(Optional)* **Import Secondary… (B).** This is the animation you'll splice in. It appears next to A for reference.
 3. **+ Bone Override.** Set Start/End and blend frames. Select a bone by clicking a joint in the viewport or a name in the Skeleton list. Then drag the gizmo (<kbd>R</kbd> rotate, <kbd>T</kbd> move, <kbd>S</kbd> scale), or type values in the bone's card.
 4. **+ Splice from B.** Set the output range, B's start/end, the timing, blending, root motion, and the affected bones.
@@ -72,16 +73,19 @@ Shortcuts:
 
 - Exported FBX files hold the **skeleton and its animation only, no mesh**. Use them as animation clips in Unity, Unreal or Blender with the matching character, the same way as Mixamo's "without skin" downloads.
 - File units default to the source's units: centimetres for most FBX files, metres for glTF. You can change them in the export dialog.
+- **MMD:** IK (legs and feet) and rotation-inheritance (付与) bones are solved while the motion is baked, so the result is ordinary per-bone animation. Physics (hair and skirt rigid bodies) isn't simulated, and those bones follow only their keyframes. Camera, light and facial-morph data in VMD files isn't exported. Because IK is baked in, override the leg bones themselves, not the 足ＩＫ bones. MMD exports default to 1 unit = 8 cm.
 - Bone names that contained `:` (for example `mixamorig:Hips`) are restored on export. You can turn this off in the export dialog.
 
 ## Development
 
 ```
-src/core/       engine (import, sampling, retargeting, layer evaluation, FBX writer); no UI code
+src/core/       engine (import, sampling, retargeting, layer evaluation, FBX writer, MMD); no UI code
+src/vendor/     MMD loader and parser vendored from three.js r171 (MIT)
 src/renderer/   UI: viewport (three.js), timeline, panels
 src/main/       Electron main process and preload
 test/           core tests (npm test) and an Electron end-to-end test
 ```
 
-- `npm test` runs the core tests: import, overrides, splices, retargeting, and an FBX export → re-import round trip. To also round-trip your own `.fbx` and `.bvh` files, set `SAC_SAMPLES=<folder>`.
+- `npm test` runs the core tests: import, overrides, splices, retargeting, and an FBX export → re-import round trip. To also round-trip your own `.fbx` and `.bvh` files (and a `.pmx`/`.pmd` + `.vmd` pair), set `SAC_SAMPLES=<folder>`.
+- `xvfb-run -a node test/e2e-mmd.mjs <model.pmx> <motion.vmd> <other.fbx>` runs the MMD flow in the real app.
 - `xvfb-run -a npm run test:e2e -- <fileA> <fileB>` drives the real app through Playwright and writes screenshots to `test/out/`. It needs Playwright installed.

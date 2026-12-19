@@ -3,11 +3,15 @@
 // Optional: SAC_SAMPLES=/path/to/folder adds tests with real files found there
 // (any .fbx / .glb / .bvh files).
 
+// MMD's loader creates texture <img> elements; a tiny stub lets it run in Node.
+if (typeof document === 'undefined') {
+  globalThis.document = { createElementNS: () => ({ addEventListener() {}, removeEventListener() {}, style: {}, set src(v) {} }) };
+}
 import fs from 'fs';
 import path from 'path';
 import assert from 'assert/strict';
 import * as THREE from 'three';
-import { importSource } from '../src/core/importer.js';
+import { importSource, importMmdSource, addMmdMotion } from '../src/core/importer.js';
 import { Project, makeOverrideLayer, makeSpliceLayer, layerWeight, spliceSourceFrame } from '../src/core/engine.js';
 import { STRIDE, computeWorldMatrices } from '../src/core/skeleton.js';
 import { exportSkeletonFbx, readFbxUnitScale } from '../src/core/exporter.js';
@@ -20,14 +24,14 @@ async function test(name, fn) {
 }
 
 /** A small procedural BVH: root + spine + head + two arms, swinging. */
-function makeBvh({ frames = 40, fps = 30, armAmp = 40, prefix = '' } = {}) {
+function makeBvh({ frames = 40, fps = 30, armAmp = 40, prefix = '', armEnd = '0 5 0' } = {}) {
   const joint = (name, off, body, indent) => `${indent}JOINT ${prefix}${name}\n${indent}{\n${indent}  OFFSET ${off}\n${indent}  CHANNELS 3 Zrotation Xrotation Yrotation\n${body}${indent}}\n`;
-  const end = (indent) => `${indent}End Site\n${indent}{\n${indent}  OFFSET 0 5 0\n${indent}}\n`;
+  const end = (indent, off = '0 5 0') => `${indent}End Site\n${indent}{\n${indent}  OFFSET ${off}\n${indent}}\n`;
   let h = 'HIERARCHY\nROOT ' + prefix + 'Hips\n{\n  OFFSET 0 100 0\n  CHANNELS 6 Xposition Yposition Zposition Zrotation Xrotation Yrotation\n';
   h += joint('Spine', '0 20 0',
     joint('Head', '0 30 0', end('      '), '    ')
-    + joint('LeftArm', '15 25 0', end('      '), '    ')
-    + joint('RightArm', '-15 25 0', end('      '), '    '), '  ');
+    + joint('LeftArm', '15 25 0', end('      ', armEnd), '    ')
+    + joint('RightArm', '-15 25 0', end('      ', armEnd.replace(/^(-?)/, (m) => (m ? '' : '-'))), '    '), '  ');
   h += '}\n';
   let m = `MOTION\nFrames: ${frames}\nFrame Time: ${1 / fps}\n`;
   for (let f = 0; f < frames; f++) {
@@ -60,6 +64,14 @@ await test('name normalisation', () => {
   assert.equal(normalizeBoneName('Armature|Hips'), 'hips');
 });
 
+await test('MMD bone names map to standard rig names', () => {
+  assert.equal(normalizeBoneName('左腕'), normalizeBoneName('mixamorigLeftArm'));
+  assert.equal(normalizeBoneName('右ひじ'), normalizeBoneName('mixamorig:RightForeArm'));
+  assert.equal(normalizeBoneName('下半身'), normalizeBoneName('Hips'));
+  assert.equal(normalizeBoneName('左人指１'), normalizeBoneName('LeftHandIndex1'));
+  assert.notEqual(normalizeBoneName('左足ＩＫ'), normalizeBoneName('LeftUpLeg'));
+});
+
 const A = await importSource('A', toBuf(makeBvh()), 'a.bvh', '');
 const B = await importSource('B', toBuf(makeBvh({ armAmp: 80, frames: 20, prefix: 'mixamorig:' })), 'b.bvh', '');
 
@@ -67,6 +79,19 @@ await test('import BVH', () => {
   assert.equal(A.skeleton.count, 5 + 3); // 5 joints + 3 end sites
   assert.equal(A.nativeFps, 30);
   assert.equal(A.frameCount(30), 40);
+});
+
+await test('held (unchanging) keys are baked, not reset to rest pose', async () => {
+  const bvh = 'HIERARCHY\nROOT Hips\n{\n  OFFSET 0 0 0\n  CHANNELS 6 Xposition Yposition Zposition Zrotation Xrotation Yrotation\n'
+    + '  JOINT Head\n  {\n    OFFSET 0 10 0\n    CHANNELS 3 Zrotation Xrotation Yrotation\n    End Site\n    {\n      OFFSET 0 5 0\n    }\n  }\n}\n'
+    + 'MOTION\nFrames: 6\nFrame Time: 0.0333333\n' + '0 0 0 0 0 0 45 0 0\n'.repeat(6);
+  const src = await importSource('A', toBuf(bvh), 'hold.bvh', '');
+  const bk = src.baked(30);
+  const head = src.skeleton.nameToIndex.get('Head');
+  for (let f = 0; f < bk.frames; f++) {
+    const q = quatAt(bk.data.subarray(f * src.skeleton.count * STRIDE), head);
+    assert.ok(Math.abs(THREE.MathUtils.radToDeg(q.angleTo(new THREE.Quaternion())) - 45) < 0.1, `frame ${f} keeps the held 45° pose`);
+  }
 });
 
 const project = new Project();
@@ -164,6 +189,26 @@ await test('world-space retargeting preserves world rotations across differently
   assert.ok(qa.angleTo(qb) < 2e-3);
 });
 
+await test('world retargeting aligns different rest poses (T-pose target, A-pose source)', async () => {
+  const T = await importSource('A', toBuf(makeBvh({ armEnd: '20 0 0' })), 't.bvh', ''); // arms straight out
+  const Ap = await importSource('B', toBuf(makeBvh({ armEnd: '14 -14 0', frames: 20 })), 'a.bvh', ''); // arms 45° down
+  const p = new Project(); p.setSource('A', T); p.setSource('B', Ap);
+  assert.equal(p.resolvedRetargetMode(), 'world');
+  const L = makeSpliceLayer(0, 39, Ap.frameCount(30), T.skeleton.bones.map((b) => b.name));
+  L.blendIn = 0; L.blendOut = 0;
+  p.layers = [L]; p.touch();
+  for (const f of [0, 5, 12]) {
+    const pose = p.evaluate(f, null);
+    const src = Ap.baked(30).data.subarray(f * Ap.skeleton.count * STRIDE);
+    const wt = worldPositions(T.skeleton, pose), ws = worldPositions(Ap.skeleton, src);
+    const arm = T.skeleton.nameToIndex.get('LeftArm');
+    const endT = T.skeleton.bones[arm].children[0], endS = Ap.skeleton.bones[Ap.skeleton.nameToIndex.get('LeftArm')].children[0];
+    const dT = wt[endT].clone().sub(wt[arm]).normalize();
+    const dS = ws[endS].clone().sub(ws[Ap.skeleton.nameToIndex.get('LeftArm')]).normalize();
+    assert.ok(dT.angleTo(dS) < 0.01, `frame ${f}: arm directions match (${THREE.MathUtils.radToDeg(dT.angleTo(dS)).toFixed(2)}°)`);
+  }
+});
+
 async function roundTrip(proj, label) {
   const skel = proj.outSkel;
   const frames = proj.bake(0, proj.frameCount() - 1);
@@ -216,6 +261,53 @@ if (samples && fs.existsSync(samples)) {
       assert.ok(maxErr < src.skeleton.height * 1e-3, `max joint error ${maxErr}`);
       fs.mkdirSync('test/out', { recursive: true });
       fs.writeFileSync(`test/out/rt_${f.replace(/[^\w.]+/g, '_')}.fbx`, bytes);
+    });
+  }
+}
+
+// Optional MMD tests: a .pmx/.pmd model and a .vmd motion in SAC_SAMPLES.
+if (samples && fs.existsSync(samples)) {
+  const files = fs.readdirSync(samples);
+  const model = files.find((f) => /\.(pmx|pmd)$/i.test(f));
+  const motions = files.filter((f) => /\.vmd$/i.test(f));
+  if (model && motions.length) {
+    await test(`MMD import + IK bake + FBX round trip: ${model} + ${motions.join(', ')}`, async () => {
+      const ab = (f) => toBuf(fs.readFileSync(path.join(samples, f)));
+      const { source, warnings } = importMmdSource('A', ab(model), model, '', motions.map((f) => ({ name: f, buffer: ab(f) })));
+      assert.ok(source.clips.length >= 1, `clips loaded (warnings: ${warnings.join('; ')})`);
+      assert.equal(source.nativeFps, 30);
+      const p = new Project(); p.setSource('A', source);
+      const sk = source.skeleton;
+      const ik = sk.nameToIndex.get('左足ＩＫ'), ankle = sk.nameToIndex.get('左足首');
+      if (ik !== undefined && ankle !== undefined) {
+        // IK solved during baking: the ankle follows the IK target at some frame.
+        const bk = source.baked(30);
+        let best = Infinity;
+        for (let f = 0; f < bk.frames; f += 10) {
+          const w = worldPositions(sk, bk.data.subarray(f * sk.count * STRIDE));
+          best = Math.min(best, w[ik].distanceTo(w[ankle]));
+        }
+        assert.ok(best < 0.05 * sk.height, `ankle reaches IK target (${best})`);
+      }
+      const okMotion = motions.find((f) => f.replace(/\.vmd$/i, '') === source.clips[0].name);
+      const extra = addMmdMotion(source, ab(okMotion), okMotion);
+      assert.equal(source.clips[source.clipIndex], extra);
+      p.fps = 30; p.touch();
+      const frames = [];
+      for (let f = 0; f < 60; f++) frames.push(p.evaluate(f, new Float32Array(sk.count * STRIDE)));
+      const bytes = exportSkeletonFbx({ skeleton: sk, frames, fps: 30, unitScaleFactor: source.unitScale });
+      const re = await importSource('B', toBuf(Buffer.from(bytes)), 'rt.fbx', '');
+      assert.equal(re.skeleton.count, sk.count);
+      const reb = re.baked(30);
+      let maxErr = 0;
+      for (const f of [0, 30, 59]) {
+        const a = worldPositions(sk, frames[f]);
+        const b = worldPositions(re.skeleton, reb.data.subarray(f * re.skeleton.count * STRIDE));
+        for (let i = 0; i < a.length; i++) maxErr = Math.max(maxErr, a[i].distanceTo(b[re.skeleton.nameToIndex.get(THREE.PropertyBinding.sanitizeNodeName(sk.bones[i].name))]));
+      }
+      assert.ok(maxErr < 1e-2, `max joint error ${maxErr}`);
+      fs.mkdirSync('test/out', { recursive: true });
+      fs.writeFileSync('test/out/rt_mmd.fbx', bytes);
     });
   }
 }

@@ -1,4 +1,4 @@
-// Import animation files (FBX, glTF/GLB, BVH, Collada) into a Source.
+// Import animation files (FBX, glTF/GLB, BVH, Collada, MMD PMX/PMD + VMD) into a Source.
 
 import * as THREE from 'three';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
@@ -9,10 +9,16 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { collectBoneObjects, Skeleton } from './skeleton.js';
 import { Source } from './engine.js';
 import { readFbxUnitScale } from './exporter.js';
+import {
+  loadMmdModel, vmdToClip, makeMmdSolver, MMD_MODEL_EXTENSIONS, MMD_MOTION_EXTENSIONS, MMD_UNIT_SCALE, MMD_FPS,
+} from './mmd.js';
 
-export const SUPPORTED_EXTENSIONS = ['fbx', 'glb', 'gltf', 'bvh', 'dae'];
+export const SUPPORTED_EXTENSIONS = ['fbx', 'glb', 'gltf', 'bvh', 'dae', ...MMD_MODEL_EXTENSIONS, ...MMD_MOTION_EXTENSIONS];
 
-function extOf(name) {
+export function isMmdModel(name) { return MMD_MODEL_EXTENSIONS.includes(extOf(name)); }
+export function isMmdMotion(name) { return MMD_MOTION_EXTENSIONS.includes(extOf(name)); }
+
+export function extOf(name) {
   const m = /\.([^.\\/]+)$/.exec(name);
   return m ? m[1].toLowerCase() : '';
 }
@@ -68,6 +74,8 @@ export async function loadModel(buffer, fileName, resourcePath = '') {
       clips = root.animations || [];
       break;
     }
+    case 'vmd':
+      throw new Error('A VMD file is only a motion: load it together with a PMX/PMD model.');
     default:
       throw new Error(`Unsupported file type ".${ext}". Supported: ${SUPPORTED_EXTENSIONS.join(', ')}`);
   }
@@ -97,8 +105,45 @@ function sanitizeNames(root, clips) {
   }
 }
 
+/**
+ * Load an MMD model plus any number of VMD motions (each becomes a clip).
+ * @param {{name:string, buffer:ArrayBuffer, path?:string}[]} motions
+ * @returns {{source: Source, warnings: string[]}}
+ */
+export function importMmdSource(id, buffer, fileName, resourcePath, motions = []) {
+  const { mesh, loader } = loadMmdModel(buffer, resourcePath, makeManager());
+  const warnings = [];
+  const clips = [];
+  const motionPaths = [];
+  for (const m of motions) {
+    try { clips.push(vmdToClip(loader, mesh, m.buffer, m.name.replace(/\.vmd$/i, ''))); motionPaths.push(m.path || ''); }
+    catch (e) { warnings.push(e.message); }
+  }
+  const skeleton = new Skeleton(mesh, collectBoneObjects(mesh, clips));
+  mesh.frustumCulled = false;
+  const source = new Source({ id, fileName, root: mesh, clips, skeleton, meshCount: 1 });
+  source.isMMD = true;
+  source.mmdLoader = loader;
+  source.motionPaths = motionPaths;
+  source.postSample = makeMmdSolver(mesh);
+  source.nativeFps = MMD_FPS;
+  source.unitScale = MMD_UNIT_SCALE;
+  return { source, warnings };
+}
+
+/** Add a VMD motion to an already-loaded MMD source as a new clip (and select it). */
+export function addMmdMotion(source, buffer, name, path = '') {
+  if (!source || !source.isMMD) throw new Error('Load a PMX/PMD model before adding a VMD motion.');
+  const clip = vmdToClip(source.mmdLoader, source.root, buffer, name.replace(/\.vmd$/i, ''));
+  source.clips.push(clip);
+  source.motionPaths.push(path);
+  source.clipIndex = source.clips.length - 1;
+  return clip;
+}
+
 /** Load a file and build a Source (skeleton + clips). */
 export async function importSource(id, buffer, fileName, resourcePath) {
+  if (isMmdModel(fileName)) return importMmdSource(id, buffer, fileName, resourcePath).source;
   let { root, clips, unitScale } = await loadModel(buffer, fileName, resourcePath);
   sanitizeNames(root, clips);
   const objects = collectBoneObjects(root, clips);

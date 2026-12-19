@@ -186,26 +186,33 @@ export function guessFps(clip) {
 
 /**
  * Bake a THREE.AnimationClip into per-frame local poses.
- * Uses an AnimationMixer so every track binding THREE supports is honoured.
+ *
+ * Each track is evaluated with its own interpolant and written through a
+ * PropertyBinding, so any track THREE can bind (including custom interpolants
+ * such as MMD's Bézier curves) is supported. An AnimationMixer is deliberately
+ * not used: it skips writing values that did not change since its last update,
+ * which would leave held poses at the rest pose after the per-frame reset.
+ * `postProcess` runs after each frame is set (e.g. MMD IK / grant solving).
  */
-export function sampleClip(root, skel, clip, fps) {
+export function sampleClip(root, skel, clip, fps, postProcess = null) {
   const frames = Math.max(1, Math.round(clip.duration * fps) + 1);
   const n = skel.count;
   const data = new Float32Array(frames * n * STRIDE);
-  skel.applyRest();
-  const mixer = new THREE.AnimationMixer(root);
-  const action = mixer.clipAction(clip);
-  action.setLoop(THREE.LoopOnce, 1);
-  action.clampWhenFinished = true;
-  action.play();
+  const channels = [];
+  for (const track of clip.tracks) {
+    const binding = new THREE.PropertyBinding(root, track.name);
+    binding.bind();
+    if (!binding.node) continue;
+    channels.push({ binding, interpolant: track.createInterpolant() });
+  }
   for (let f = 0; f < frames; f++) {
     skel.applyRest();
-    mixer.setTime(Math.min(f / fps, clip.duration));
+    const t = Math.min(f / fps, clip.duration);
+    for (const c of channels) c.binding.setValue(c.interpolant.evaluate(t), 0);
+    if (postProcess) postProcess();
     skel.readPose(data, f * n * STRIDE);
   }
-  action.stop();
-  mixer.uncacheClip(clip);
-  mixer.uncacheRoot(root);
+  for (const c of channels) c.binding.unbind();
   skel.applyRest();
   return { name: clip.name, fps, frames, boneCount: n, data };
 }

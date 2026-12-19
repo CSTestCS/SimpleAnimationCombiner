@@ -2,7 +2,7 @@
 
 import * as THREE from 'three';
 import { STRIDE, sampleClip, samplePose, restClip, guessFps } from './skeleton.js';
-import { autoMap, mappingIndices, restSimilarity, Retargeter } from './retarget.js';
+import { autoMap, mappingIndices, directCompatible, Retargeter } from './retarget.js';
 
 /** One imported animation file. */
 export class Source {
@@ -16,6 +16,8 @@ export class Source {
     this.clipIndex = clips.length ? 0 : -1;
     this.cache = new Map();
     this.nativeFps = clips.length ? guessFps(clips[0]) : 30;
+    /** Optional per-frame solver run while baking (MMD IK / grant bones). */
+    this.postSample = null;
   }
   get clip() { return this.clipIndex >= 0 ? this.clips[this.clipIndex] : null; }
   /** Baked frames of the active clip at the given frame rate. */
@@ -23,7 +25,7 @@ export class Source {
     const key = `${this.clipIndex}@${fps}`;
     let c = this.cache.get(key);
     if (!c) {
-      c = this.clip ? sampleClip(this.root, this.skeleton, this.clip, fps) : restClip(this.skeleton, fps);
+      c = this.clip ? sampleClip(this.root, this.skeleton, this.clip, fps, this.postSample) : restClip(this.skeleton, fps);
       this.cache.set(key, c);
     }
     return c;
@@ -164,7 +166,7 @@ export class Project {
       const tgt = this.sources[tgtId].skeleton;
       const src = this.sources[this.otherId(tgtId)].skeleton;
       let mode = this.retargetMode;
-      if (mode === 'auto') mode = restSimilarity(tgt, src, map) < 10 ? 'direct' : 'world';
+      if (mode === 'auto') mode = directCompatible(tgt, src, map) ? 'direct' : 'world';
       r = new Retargeter(tgt, src, map, mode);
       this._rt.set(key, r);
     }

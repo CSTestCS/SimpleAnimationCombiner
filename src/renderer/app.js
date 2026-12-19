@@ -1,7 +1,9 @@
 // Main UI controller for Simple Animation Combiner.
 
 import * as THREE from 'three';
-import { importSource, SUPPORTED_EXTENSIONS } from '../core/importer.js';
+import {
+  importSource, importMmdSource, addMmdMotion, isMmdModel, isMmdMotion, SUPPORTED_EXTENSIONS,
+} from '../core/importer.js';
 import {
   Project, makeOverrideLayer, makeOverrideBone, makeSpliceLayer, layerWeight, spliceSourceFrame,
 } from '../core/engine.js';
@@ -15,7 +17,8 @@ import { Timeline } from './timeline.js';
 // Platform bridge (Electron preload). A browser fallback keeps the UI usable
 // when the page is opened outside Electron.
 const api = window.sac || {
-  openModel: () => pickFileInBrowser(),
+  openModel: async () => (await pickFilesInBrowser(null, false))[0] || null,
+  openFiles: (title, extensions, multi) => pickFilesInBrowser(extensions, multi),
   readModel: async () => { throw new Error('Not available in the browser'); },
   saveFile: async (name, data) => {
     const a = document.createElement('a');
@@ -29,15 +32,16 @@ const api = window.sac || {
   onMenu: () => {},
 };
 
-function pickFileInBrowser() {
+function pickFilesInBrowser(extensions, multi) {
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = SUPPORTED_EXTENSIONS.map((e) => `.${e}`).join(',');
+    input.multiple = !!multi;
+    input.accept = (extensions || SUPPORTED_EXTENSIONS).map((e) => `.${e}`).join(',');
     input.onchange = async () => {
-      const f = input.files[0];
-      if (!f) return resolve(null);
-      resolve({ name: f.name, data: new Uint8Array(await f.arrayBuffer()), dir: '', path: '' });
+      const out = [];
+      for (const f of input.files) out.push({ name: f.name, data: new Uint8Array(await f.arrayBuffer()), dir: '', path: '' });
+      resolve(out);
     };
     input.click();
   });
@@ -163,36 +167,112 @@ function toArrayBuffer(data) {
   return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
 }
 
+const resourcePathFor = (file) => (file.dir ? `sac://res/${encodeURIComponent(file.dir)}/` : '');
+
+/** Put a freshly imported source into slot A or B and refresh everything. */
+function installSource(id, src, label, warnings = []) {
+  const first = !P.sources.A;
+  P.setSource(id, src);
+  if (id === 'B') {
+    const n = src.frameCount(P.fps);
+    for (const L of P.layers) if (L.type === 'splice') { L.srcEnd = Math.min(L.srcEnd, n - 1); L.srcStart = Math.min(L.srcStart, L.srcEnd); }
+  }
+  undoStack.length = 0; redoStack.length = 0;
+  state.selectedBone = -1;
+  refreshAll();
+  if (first || id === 'B') setTimeout(() => viewport.frame(), 0);
+  const clipInfo = src.clips.length ? `${src.clips.length} clip(s), ${src.frameCount(P.fps)} frames @ ${P.fps} fps` : 'no animation clips (rest pose only)';
+  const warn = warnings.length ? ` Skipped: ${warnings.join(' ')}` : '';
+  status(`Loaded ${label} as ${id}: ${src.skeleton.count} bones, ${clipInfo}${src.meshCount ? `, ${src.meshCount} mesh(es)` : ''}.${warn}`, warnings.length > 0);
+}
+
+function importFailed(name, e) {
+  console.error(e);
+  status(`Could not import ${name}: ${e.message}`, true);
+  api.showError(`Could not import ${name}:\n\n${e.message}`);
+}
+
 async function importFile(id, file) {
   if (!file) return;
+  if (isMmdModel(file.name) || isMmdMotion(file.name)) return importFiles(id, [file]);
   if (id === 'B' && !P.sources.A) id = 'A';
   status(`Loading ${file.name}…`);
   try {
-    const resourcePath = file.dir ? `sac://res/${encodeURIComponent(file.dir)}/` : '';
-    const src = await importSource(id, toArrayBuffer(file.data), file.name, resourcePath);
+    const src = await importSource(id, toArrayBuffer(file.data), file.name, resourcePathFor(file));
     src.path = file.path || '';
-    const first = !P.sources.A;
-    P.setSource(id, src);
-    if (id === 'B') {
-      const n = src.frameCount(P.fps);
-      for (const L of P.layers) if (L.type === 'splice') { L.srcEnd = Math.min(L.srcEnd, n - 1); L.srcStart = Math.min(L.srcStart, L.srcEnd); }
+    installSource(id, src, file.name);
+  } catch (e) { importFailed(file.name, e); }
+}
+
+/** Import an MMD model (PMX/PMD) with zero or more VMD motions; each motion becomes a clip. */
+async function importMmd(id, model, motions) {
+  if (id === 'B' && !P.sources.A) id = 'A';
+  status(`Loading ${model.name}${motions.length ? ` + ${motions.map((m) => m.name).join(', ')}` : ''}…`);
+  try {
+    const { source, warnings } = importMmdSource(id, toArrayBuffer(model.data), model.name, resourcePathFor(model),
+      motions.map((m) => ({ name: m.name, buffer: toArrayBuffer(m.data), path: m.path || '' })));
+    source.path = model.path || '';
+    installSource(id, source, motions.length ? `${model.name} + ${motions.length} VMD` : model.name, warnings);
+    if (!source.clips.length) {
+      status(`Loaded ${model.name} (${id}) without motion${warnings.length ? ` — ${warnings.join(' ')}` : ''}. Import a VMD file onto it to add a motion clip.`, warnings.length > 0);
     }
-    undoStack.length = 0; redoStack.length = 0;
-    state.selectedBone = -1;
-    refreshAll();
-    if (first || id === 'B') setTimeout(() => viewport.frame(), 0);
-    const clipInfo = src.clips.length ? `${src.clips.length} clip(s), ${src.frameCount(P.fps)} frames @ ${P.fps} fps` : 'no animation clips (rest pose only)';
-    status(`Loaded ${file.name} as ${id}: ${src.skeleton.count} bones, ${clipInfo}${src.meshCount ? `, ${src.meshCount} mesh(es)` : ''}.`);
-  } catch (e) {
-    console.error(e);
-    status(`Could not import ${file.name}: ${e.message}`, true);
-    api.showError(`Could not import ${file.name}:\n\n${e.message}`);
+  } catch (e) { importFailed(model.name, e); }
+}
+
+/** Add VMD motions as extra clips to the MMD model already in slot `id`. */
+function addMotions(id, motions) {
+  const src = P.sources[id];
+  const errors = [];
+  let added = 0;
+  pushUndo();
+  for (const m of motions) {
+    try { addMmdMotion(src, toArrayBuffer(m.data), m.name, m.path || ''); added++; } catch (e) { errors.push(e.message); }
   }
+  P.touch();
+  refreshAll();
+  if (added) status(`Added ${added} VMD motion(s) to ${src.fileName} (${id}); now playing "${src.clip.name}". Switch clips in the toolbar.${errors.length ? ` Skipped: ${errors.join(' ')}` : ''}`, errors.length > 0);
+  else { status(errors.join(' '), true); api.showError(errors.join('\n')); }
+}
+
+/**
+ * Import one or more picked/dropped files into slot `id`.
+ * MMD needs a model for its motions: whichever half is missing is asked for.
+ */
+async function importFiles(id, files) {
+  if (!files || !files.length) return;
+  const models = files.filter((f) => isMmdModel(f.name));
+  const motions = files.filter((f) => isMmdMotion(f.name));
+  const others = files.filter((f) => !isMmdModel(f.name) && !isMmdMotion(f.name));
+  if (others.length) {
+    if (files.length > 1) status(`Several files were chosen; importing ${others[0].name}.`);
+    return importFile(id, others[0]);
+  }
+  if (models.length) {
+    let mot = motions;
+    if (!mot.length && api.openFiles) {
+      mot = await api.openFiles(`VMD motion(s) for ${models[0].name} (Cancel = load model without motion)`, ['vmd'], true);
+    }
+    return importMmd(id, models[0], mot || []);
+  }
+  if (id === 'B' && !P.sources.A) id = 'A';
+  if (P.sources[id] && P.sources[id].isMMD) return addMotions(id, motions);
+  const picked = api.openFiles ? await api.openFiles(`Choose the PMX/PMD model to play ${motions[0].name} on`, ['pmx', 'pmd'], false) : [];
+  if (!picked.length) {
+    status('A VMD file is only a motion; it needs a PMX/PMD model. Import the model and the VMD together.', true);
+    return;
+  }
+  return importMmd(id, picked[0], motions);
 }
 
 async function importDialog(id) {
-  const file = await api.openModel(id === 'A' ? 'Import primary animation (A)' : 'Import secondary animation (B)');
-  if (file) await importFile(id, file);
+  const title = id === 'A' ? 'Import primary animation (A)' : 'Import secondary animation (B)';
+  if (api.openFiles) {
+    const files = await api.openFiles(`${title} — for MMD select the PMX/PMD model and its VMD motion(s) together`, null, true);
+    if (files.length) await importFiles(id, files);
+  } else {
+    const file = await api.openModel(title);
+    if (file) await importFile(id, file);
+  }
 }
 
 // Drag & drop: left half = A, right half = B.
@@ -213,14 +293,17 @@ async function importDialog(id) {
   });
   window.addEventListener('drop', async (e) => {
     e.preventDefault(); depth = 0; zones.classList.remove('active');
-    const f = e.dataTransfer.files[0];
-    if (!f) return;
+    const dropped = [...e.dataTransfer.files];
+    if (!dropped.length) return;
     const id = target(e);
-    const p = api.pathForFile(f);
-    if (p) {
-      try { return await importFile(id, await api.readModel(p)); } catch (err) { /* fall through */ }
+    const files = [];
+    for (const f of dropped) {
+      const p = api.pathForFile(f);
+      let file = null;
+      if (p) { try { file = await api.readModel(p); } catch (err) { file = null; } }
+      files.push(file || { name: f.name, data: new Uint8Array(await f.arrayBuffer()), dir: '', path: '' });
     }
-    await importFile(id, { name: f.name, data: new Uint8Array(await f.arrayBuffer()), dir: '', path: '' });
+    await importFiles(id, files);
   });
 })();
 
@@ -1053,7 +1136,7 @@ async function doExport(opts) {
 function openHelp() {
   openModal('Quick Guide', h('div', { class: 'guide', style: 'max-width:640px' },
     h('h4', {}, '1. Import'),
-    h('p', {}, 'Import the primary animation (A) — this is the base of your result. Optionally import a secondary animation (B) to splice from. Supported: FBX, GLB/glTF, BVH, Collada (DAE). You can also drag files onto the viewport (left half = A, right half = B).'),
+    h('p', {}, 'Import the primary animation (A) — this is the base of your result. Optionally import a secondary animation (B) to splice from. Supported: FBX, GLB/glTF, BVH, Collada (DAE) and MikuMikuDance — select a PMX/PMD model together with its VMD motion(s); each VMD becomes a clip, and importing more VMDs later adds clips to the same model. You can also drag files onto the viewport (left half = A, right half = B).'),
     h('h4', {}, '2. Bone overrides'),
     h('p', {}, 'Click “+ Bone Override”. Set its Start/End frames (e.g. 20 → 90), optional blend in/out frames, then select a bone (click a joint) and drag the gizmo, or type rotation/position/scale values. Additive mode adds an offset to the animation; Absolute mode replaces the bone\'s pose.'),
     h('h4', {}, '3. Splicing B into A'),
@@ -1068,6 +1151,25 @@ function openHelp() {
 // ---------------------------------------------------------------------------
 // Project files
 
+function sourceEntry(src) {
+  const e = { path: src.path, clipIndex: src.clipIndex };
+  if (src.isMMD) e.motions = src.motionPaths; // VMD files, one per clip
+  return e;
+}
+
+/** Re-load a source saved in a project (MMD models are re-loaded with their VMD motions). */
+async function loadProjectSource(id, entry) {
+  if (entry.motions && entry.motions.length) {
+    const motions = [];
+    for (const p of entry.motions.filter(Boolean)) motions.push(await api.readModel(p));
+    await importMmd(id, await api.readModel(entry.path), motions);
+  } else if (isMmdModel(entry.path)) {
+    await importMmd(id, await api.readModel(entry.path), []);
+  } else {
+    await importFile(id, await api.readModel(entry.path));
+  }
+}
+
 async function saveProject() {
   if (!P.sources.A) return status('Nothing to save yet.');
   if (!P.sources.A.path || (P.sources.B && !P.sources.B.path)) {
@@ -1075,8 +1177,8 @@ async function saveProject() {
   }
   const data = {
     app: 'SimpleAnimationCombiner', version: 1,
-    A: { path: P.sources.A.path, clipIndex: P.sources.A.clipIndex },
-    B: P.sources.B ? { path: P.sources.B.path, clipIndex: P.sources.B.clipIndex } : null,
+    A: sourceEntry(P.sources.A),
+    B: P.sources.B ? sourceEntry(P.sources.B) : null,
     fps: P.fps, output: P.output, layers: P.layers, mapManual: P.mapManual, retargetMode: P.retargetMode,
   };
   const saved = await api.saveFile('project.sacproj', new TextEncoder().encode(JSON.stringify(data, null, 2)), [{ name: 'Animation Combiner Project', extensions: ['sacproj'] }]);
@@ -1090,8 +1192,8 @@ async function openProject() {
     const data = JSON.parse(res.text);
     if (data.app !== 'SimpleAnimationCombiner') throw new Error('Not a Simple Animation Combiner project.');
     P.sources = { A: null, B: null };
-    await importFile('A', await api.readModel(data.A.path));
-    if (data.B && data.B.path) await importFile('B', await api.readModel(data.B.path));
+    await loadProjectSource('A', data.A);
+    if (data.B && data.B.path) await loadProjectSource('B', data.B);
     if (P.sources.A && data.A.clipIndex >= 0 && data.A.clipIndex < P.sources.A.clips.length) P.sources.A.clipIndex = data.A.clipIndex;
     if (P.sources.B && data.B.clipIndex >= 0 && data.B.clipIndex < P.sources.B.clips.length) P.sources.B.clipIndex = data.B.clipIndex;
     P.fps = data.fps; P.output = P.sources.B ? data.output : 'A';

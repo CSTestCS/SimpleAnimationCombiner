@@ -11,7 +11,8 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 const MODEL_FILTERS = [
-  { name: 'Animation files', extensions: ['fbx', 'glb', 'gltf', 'bvh', 'dae'] },
+  { name: 'Animation files', extensions: ['fbx', 'glb', 'gltf', 'bvh', 'dae', 'pmx', 'pmd', 'vmd'] },
+  { name: 'MikuMikuDance (PMX/PMD model, VMD motion)', extensions: ['pmx', 'pmd', 'vmd'] },
   { name: 'All files', extensions: ['*'] },
 ];
 
@@ -45,6 +46,20 @@ ipcMain.handle('open-model', async (_e, title) => {
   const res = await dialog.showOpenDialog(win, { title: title || 'Import animation', properties: ['openFile'], filters: MODEL_FILTERS });
   if (res.canceled || !res.filePaths.length) return null;
   return readModel(res.filePaths[0]);
+});
+
+// Multi-select open: returns an array of files (empty when cancelled).
+ipcMain.handle('open-files', async (_e, { title, extensions, multi } = {}) => {
+  const filters = extensions && extensions.length
+    ? [{ name: extensions.map((x) => x.toUpperCase()).join(' / '), extensions }, { name: 'All files', extensions: ['*'] }]
+    : MODEL_FILTERS;
+  const res = await dialog.showOpenDialog(win, {
+    title: title || 'Import animation',
+    properties: multi ? ['openFile', 'multiSelections'] : ['openFile'],
+    filters,
+  });
+  if (res.canceled || !res.filePaths.length) return [];
+  return res.filePaths.map(readModel);
 });
 
 ipcMain.handle('read-model', async (_e, filePath) => readModel(filePath));
