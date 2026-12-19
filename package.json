@@ -12,8 +12,8 @@
     "start": "node scripts/build-renderer.mjs && electron .",
     "test": "node test/run-tests.mjs",
     "test:e2e": "node scripts/build-renderer.mjs && node test/e2e-electron.mjs",
-    "dist:win": "npm run build:renderer && electron-builder --win --x64",
-    "dist:win-portable": "npm run build:renderer && electron-builder --win portable --x64"
+    "dist:win": "npm run build:renderer && electron-builder --win --x64 --publish never",
+    "dist:win-portable": "npm run build:renderer && electron-builder --win portable --x64 --publish never"
   },
   "build": {
     "appId": "com.simpleanimationcombiner.app",
